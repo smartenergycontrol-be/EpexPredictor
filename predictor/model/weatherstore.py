@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from typing import override
 
@@ -10,6 +11,12 @@ from .datastore import DataStore
 from .priceregion import PriceRegion
 
 log = logging.getLogger(__name__)
+
+# Optional Open-Meteo API key (commercial plans). With a key, requests go to the customer endpoints.
+OPENMETEO_API_KEY = os.getenv("EPEXPREDICTOR_OPENMETEO_API_KEY") or None
+# Ranges that start more than this many days ago use the historical forecast API. The regular
+# forecast API serves past days too (about two months back), with the same values.
+OPENMETEO_HISTORY_DAYS = float(os.getenv("EPEXPREDICTOR_OPENMETEO_HISTORY_DAYS", "1"))
 
 class WeatherStore(DataStore):
     """
@@ -45,9 +52,13 @@ class WeatherStore(DataStore):
                 host = "historical-forecast-api.open-meteo.com"
             else:
                 host = "api.open-meteo.com"
+            if OPENMETEO_API_KEY:
+                host = "customer-" + host
 
             url = f"https://{host}/v1/forecast?latitude={lats}&longitude={lons}&azimuth=0&tilt=0&start_date={rstart.date().isoformat()}&end_date={rend.date().isoformat()}&minutely_15=wind_speed_80m,temperature_2m,global_tilted_irradiance,pressure_msl,relative_humidity_2m&timezone=UTC"
             log.info(f"{self.region.bidding_zone_entsoe}: Fetching weather data: {url}")
+            if OPENMETEO_API_KEY:
+                url += f"&apikey={OPENMETEO_API_KEY}"
 
             try:
                 # Serialize all OpenMeteo calls globally; it dislikes concurrency.
@@ -130,7 +141,7 @@ class WeatherStore(DataStore):
     def needs_history_query(self, dt: datetime) -> bool:
         """
         If query is older than a few weeks, we need OpenMeteo's historical data API.
-        We switch to historical API at 1 day to be safe.
+        Defaults to 1 day; set EPEXPREDICTOR_OPENMETEO_HISTORY_DAYS to use the regular API for longer.
         """
-        cutoff = datetime.now(timezone.utc) - timedelta(days=1, minutes=1)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=OPENMETEO_HISTORY_DAYS, minutes=1)
         return dt < cutoff
