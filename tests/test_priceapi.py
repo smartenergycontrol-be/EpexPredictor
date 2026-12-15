@@ -274,6 +274,33 @@ class TestRegionPriceManagerPrices:
             assert price.total >= 15.0  # 10 + 5 or 11 + 5
 
     @pytest.mark.asyncio
+    async def test_prices_reads_history_from_store(self, sample_region):
+        """Requests before the cached window get known prices from the price store."""
+        manager = RegionPriceManager(PriceRegionName.DE, sample_region)
+        manager.update_in_background = AsyncMock()
+
+        cache_start = datetime(2025, 11, 1, tzinfo=timezone.utc)
+        old = datetime(2023, 1, 1, tzinfo=timezone.utc)
+        manager.cachedprices = pd.DataFrame({"price": [10.0, 11.0]}, index=pd.to_datetime([cache_start, cache_start + timedelta(minutes=15)]))
+        manager.cachedeval = manager.cachedprices.copy()
+        manager.last_known_price = cache_start
+        store_idx = pd.to_datetime([old, old + timedelta(minutes=15), cache_start], utc=True)
+        manager.predictor.pricestore.data = pd.DataFrame({"price": [5.0, 6.0, 99.0]}, index=store_idx)
+
+        result = await manager.prices(start_ts=old, hours=-1, timezone="UTC", format=OutputFormat.LONG)
+        assert [p.total for p in result.prices] == [5.0, 6.0, 10.0, 11.0]
+
+        # hourly averaging also covers the stored history
+        result = await manager.prices(start_ts=old, hours=1, hourly=True, timezone="UTC", format=OutputFormat.LONG)
+        assert result.prices[0].total == pytest.approx(5.5)
+
+        # requests inside the cached window are unchanged, evaluation mode never uses the store
+        result = await manager.prices(start_ts=cache_start, hours=-1, timezone="UTC", format=OutputFormat.LONG)
+        assert [p.total for p in result.prices] == [10.0, 11.0]
+        result = await manager.prices(start_ts=old, hours=-1, evaluation=True, timezone="UTC", format=OutputFormat.LONG)
+        assert [p.total for p in result.prices] == [10.0, 11.0]
+
+    @pytest.mark.asyncio
     async def test_prices_applies_tax(self, sample_region):
         """Test that tax is applied to prices."""
         manager = RegionPriceManager(PriceRegionName.DE, sample_region)
